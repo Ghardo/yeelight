@@ -18,8 +18,6 @@ A simple, lightweight Go library to control Xiaomi / Yeelight smart devices dire
 ## Installation
 
 ```bash
-go get git.smarti.srv64.de/smarti/yeelight
-# or
 go get github.com/Ghardo/yeelight
 ```
 
