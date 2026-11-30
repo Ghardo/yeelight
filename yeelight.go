@@ -3,7 +3,9 @@ package yeelight
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"net"
@@ -196,12 +198,12 @@ func (color *Color) ToHex() string {
 }
 
 func (color *Color) Hex(hexv string) (err error) {
-	color.Value, err = strconv.ParseInt(strings.Trim(hexv, " # "), 16, 64)
-
+	value, err := strconv.ParseUint(strings.Trim(hexv, " # "), 16, 24)
 	if err != nil {
 		return err
 	}
 
+	color.Value = int64(value)
 	return nil
 }
 
@@ -220,8 +222,9 @@ func (color *Color) ToRGB() (r byte, g byte, b byte) {
 
 func (color *Color) ToASCII() (result string) {
 	ASCII_TABLE := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	total_bytes := color.Value / 64
-	colorValue := color.Value % 64
+	value := color.Value & 0xFFFFFF
+	total_bytes := value / 64
+	colorValue := value % 64
 
 	var encoded_data []byte
 
@@ -285,40 +288,63 @@ func (yl *Yeelight) SendCommand(c Command) (r Response, err error) {
 		return r, err
 	}
 
-	if _, err := fmt.Fprintf(yl.Conn, "%s\r\n", cmdJSON); err != nil {
-		return r, err
-	}
-
-	s := make(chan string)
-	e := make(chan error)
-
-	go func() {
-		reader := bufio.NewReader(yl.Conn)
-		response, err := reader.ReadString('\n')
-		if err != nil {
-			e <- err
-		} else {
-			s <- response
-		}
-		close(s)
-		close(e)
-	}()
-
 	if yl.ResponseTimeout == 0 {
 		yl.ResponseTimeout = 500 * time.Millisecond
 	}
+	if err = yl.Conn.SetDeadline(time.Now().Add(yl.ResponseTimeout)); err != nil {
+		return r, err
+	}
+	if yl.Persistent {
+		defer yl.Conn.SetDeadline(time.Time{})
+	}
 
-	select {
-	case response := <-s:
-		if err := r.FromJson([]byte(response)); err != nil {
+	if _, err = fmt.Fprintf(yl.Conn, "%s\r\n", cmdJSON); err != nil {
+		return r, err
+	}
+
+	// A lamp also sends "props" notifications on the same connection. They carry
+	// no id, so read on until the response that belongs to this command arrives.
+	scanner := bufio.NewScanner(yl.Conn)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var candidate Response
+		if err = candidate.FromJson(line); err != nil {
 			return r, fmt.Errorf("failed to parse response: %w", err)
 		}
-		return r, nil
-	case err := <-e:
-		return r, err
-	case <-time.After(yl.ResponseTimeout):
-		return r, fmt.Errorf("response timeout after %v", yl.ResponseTimeout)
+		if candidate.ID != c.ID {
+			continue
+		}
+		if candidate.Error != nil {
+			return candidate, fmt.Errorf("%s: lamp returned error: %v", c.Method, candidate.Error)
+		}
+		return candidate, nil
 	}
+
+	err = scanner.Err()
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return r, fmt.Errorf("response timeout after %v: %w", yl.ResponseTimeout, err)
+	}
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	return r, err
+}
+
+// firstString returns the first result value of a get_prop response.
+func (r *Response) firstString() (string, error) {
+	values, ok := r.Result.([]interface{})
+	if !ok || len(values) == 0 {
+		return "", fmt.Errorf("unexpected result: %v", r.Result)
+	}
+	value, ok := values[0].(string)
+	if !ok {
+		return "", fmt.Errorf("unexpected result value: %v", values[0])
+	}
+	return value, nil
 }
 
 func (yl *Yeelight) GetProperties(names []string) (r Response, err error) {
@@ -343,7 +369,7 @@ func (yl *Yeelight) GetProperty(name string) (r Response, err error) {
 
 func (yl *Yeelight) SetHexColor(color string, options Options) (err error) {
 	color = strings.Replace(color, "#", "", -1)
-	n, err := strconv.ParseUint(color, 16, 64)
+	n, err := strconv.ParseUint(color, 16, 24)
 	if err != nil {
 		return
 	}
@@ -367,7 +393,11 @@ func (yl *Yeelight) GetHexColor() (h string, err error) {
 		return h, err
 	}
 
-	value, err := strconv.Atoi(r.Result.([]interface{})[0].(string))
+	s, err := r.firstString()
+	if err != nil {
+		return h, err
+	}
+	value, err := strconv.Atoi(s)
 
 	rgb := Color{Value: int64(value)}
 	if err != nil {
@@ -410,7 +440,11 @@ func (yl *Yeelight) GetBright() (value int8, err error) {
 	if err != nil {
 		return value, err
 	}
-	v, err := strconv.ParseInt(r.Result.([]interface{})[0].(string), 10, 8)
+	s, err := r.firstString()
+	if err != nil {
+		return value, err
+	}
+	v, err := strconv.ParseInt(s, 10, 8)
 	if err != nil {
 		return value, err
 	}
@@ -468,9 +502,12 @@ func (yl *Yeelight) IsOn() (b bool, err error) {
 		return b, err
 	}
 
-	b = (r.Result.([]interface{})[0].(string) == "on")
+	s, err := r.firstString()
+	if err != nil {
+		return b, err
+	}
 
-	return b, err
+	return s == "on", nil
 }
 
 func (yl *Yeelight) Sleep(s int8) (err error) {
