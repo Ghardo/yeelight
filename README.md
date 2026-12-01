@@ -196,6 +196,20 @@ defer yl.Disconnect()
 
 ---
 
+## Debug Logging
+
+Off by default. When enabled, every command logs the connection setup, the sent command, every line received from the lamp and the elapsed time.
+
+```sh
+YEELIGHT_DEBUG=1 ./my-app
+```
+
+Or in code, with any printf-style function (set it before sending commands):
+
+```go
+yeelight.Logf = log.Printf
+```
+
 ## API Reference
 
 ### Device Control

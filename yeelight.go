@@ -6,13 +6,35 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/rand"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Logf receives the debug log: connection setup, sent commands and every line
+// received from the lamp. It is nil (logging off) by default. Set it before
+// sending commands, or set the environment variable YEELIGHT_DEBUG to a true
+// value ("1", "true") to log via the standard logger.
+var Logf func(format string, args ...interface{})
+
+func init() {
+	if on, err := strconv.ParseBool(os.Getenv("YEELIGHT_DEBUG")); err == nil && on {
+		Logf = log.Printf
+	}
+}
+
+func (yl *Yeelight) debugf(c Command, start time.Time, format string, args ...interface{}) {
+	if Logf == nil {
+		return
+	}
+	Logf("[yeelight] lamp %d (%s) #%d %s +%dms: %s", yl.YLID, yl.Address, c.ID, c.Method,
+		time.Since(start).Milliseconds(), fmt.Sprintf(format, args...))
+}
 
 type Yeelight struct {
 	YLID            int32         `json:"id"`
@@ -275,9 +297,18 @@ func (yl *Yeelight) Connect() (err error) {
 
 func (yl *Yeelight) SendCommand(c Command) (r Response, err error) {
 	c.GenerateID()
+	start := time.Now()
+	defer func() {
+		if err != nil {
+			yl.debugf(c, start, "failed: %v", err)
+		} else {
+			yl.debugf(c, start, "done")
+		}
+	}()
 	if err = yl.Connect(); err != nil {
 		return
 	}
+	yl.debugf(c, start, "connected")
 
 	if !yl.Persistent {
 		defer yl.Conn.Close()
@@ -302,11 +333,14 @@ func (yl *Yeelight) SendCommand(c Command) (r Response, err error) {
 		return r, err
 	}
 
+	yl.debugf(c, start, "sent %s", cmdJSON)
+
 	// A lamp also sends "props" notifications on the same connection. They carry
 	// no id, so read on until the response that belongs to this command arrives.
 	scanner := bufio.NewScanner(yl.Conn)
 	for scanner.Scan() {
 		line := scanner.Bytes()
+		yl.debugf(c, start, "received %q", line)
 		if len(line) == 0 {
 			continue
 		}
