@@ -349,6 +349,10 @@ func (yl *Yeelight) SendCommand(c Command) (r Response, err error) {
 			return r, fmt.Errorf("failed to parse response: %w", err)
 		}
 		if candidate.ID != c.ID {
+			if c.startsFlowScene() && isFlowStarted(line) {
+				yl.debugf(c, start, "confirmed by props")
+				return Response{ID: c.ID, Result: []interface{}{"ok"}}, nil
+			}
 			continue
 		}
 		if candidate.Error != nil {
@@ -366,6 +370,28 @@ func (yl *Yeelight) SendCommand(c Command) (r Response, err error) {
 		err = io.ErrUnexpectedEOF
 	}
 	return r, err
+}
+
+// startsFlowScene reports whether c starts a color flow via set_scene "cf".
+func (c *Command) startsFlowScene() bool {
+	params, ok := c.Params.([]interface{})
+	return ok && c.Method == "set_scene" && len(params) > 0 && params[0] == "cf"
+}
+
+// isFlowStarted reports whether line is a "props" notification with flowing 1.
+// A lamp that is switched on by set_scene "cf" occasionally plays the flow but
+// never sends the response, so this notification confirms the command as well.
+func isFlowStarted(line []byte) bool {
+	var notification struct {
+		Method string `json:"method"`
+		Params struct {
+			Flowing interface{} `json:"flowing"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &notification) != nil || notification.Method != "props" {
+		return false
+	}
+	return fmt.Sprint(notification.Params.Flowing) == "1"
 }
 
 // firstString returns the first result value of a get_prop response.

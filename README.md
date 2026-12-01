@@ -193,6 +193,8 @@ func main() {
 
 Every command opens its own TCP connection and waits for the response with the matching command id; notifications (`props`) received in between are skipped.
 
+Exception: `set_scene` with `cf` is also confirmed by a `props` notification with `flowing: 1`, because a lamp occasionally plays the flow without ever sending the response. The returned `Response` then contains `["ok"]` as result.
+
 | Field | Default | Description |
 |---|---|---|
 | `ConnectTimeout` | `3s` | Max time to establish the TCP connection. |
