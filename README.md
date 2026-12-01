@@ -5,21 +5,28 @@ A simple, lightweight Go library to control Xiaomi / Yeelight smart devices dire
 ## Features
 
 - **Direct TCP Control**: Connect directly by IP and port (`<ip>:55443`).
-- **Connection Modes**: Supports both one-shot connections and persistent TCP connections with configurable timeouts.
+- **Timeouts & Errors**: Configurable connect and response timeouts; errors reported by the lamp are returned as Go errors.
 - **Power Management**: Turn on, turn off, toggle, and check power state.
 - **Color & Brightness**: Set hex RGB color, color temperature (1700K–6500K), and brightness (1–100) with smooth transition durations.
 - **Color Flow Animations**: Multi-stage color/temperature flow sequences with repeat counts and end actions.
-- **LED Matrix & Spot Matrix**: Create, manipulate, and rotate 5x5 dot matrix displays and spot lights.
+- **LED Matrix & Spot Matrix**: Create, manipulate, and rotate (in 90° steps) 5x5 dot matrix displays and spot lights.
 - **Property Queries**: Read bulb properties such as `power`, `bright`, `rgb`, and `ct`.
 - **Timers & Names**: Set sleep/off timers and custom device names.
+- **Debug Logging**: Optional, off by default.
 
 ---
 
 ## Installation
 
 ```bash
+# latest tagged release
 go get github.com/Ghardo/yeelight
+
+# current development version (documented here)
+go get github.com/Ghardo/yeelight@main
 ```
+
+This README describes the development version. The tagged release `v2.0.0` does not include everything described here, e.g. the debug logging.
 
 ---
 
@@ -101,8 +108,8 @@ func main() {
 		{Duration: 1000, Mode: yeelight.FlowModeTemp, Value: 5000, Brightness: 80},
 	}
 
-	// Repeat 4 times (0 = loop indefinitely) and stay at the last state
-	if err := yl.StartCf(4, yeelight.CfActionStay, flow); err != nil {
+	// Run until stopped (0 = infinite). To run all states twice, pass 2*len(flow).
+	if err := yl.StartCf(0, yeelight.CfActionStay, flow); err != nil {
 		log.Fatalf("failed to start color flow: %v", err)
 	}
 
@@ -114,6 +121,8 @@ func main() {
 	}
 }
 ```
+
+`StartCf` expects the total number of state transitions, not the number of repetitions: with 4 states, `4` runs the flow once and `8` runs it twice. `StopCf` may return an error if no flow is running.
 
 ### Flow Modes & Actions
 
@@ -130,7 +139,7 @@ func main() {
 
 ## LED Matrix & Spot Light
 
-For lamps supporting dot matrices and spot lights (e.g. Yeelight Candela, LED matrix desk lamps):
+For lamps supporting dot matrices and spot lights (e.g. Yeelight Cube):
 
 ```go
 package main
@@ -142,11 +151,7 @@ import (
 )
 
 func main() {
-	yl := yeelight.Yeelight{
-		Address:    "192.168.1.100:55443",
-		Persistent: true,
-	}
-	defer yl.Disconnect()
+	yl := yeelight.Yeelight{Address: "192.168.1.100:55443"}
 
 	// Switch to direct matrix mode
 	if err := yl.SetDirectMode(); err != nil {
@@ -178,21 +183,37 @@ func main() {
 }
 ```
 
+> `Rotate` and `RotateAt` only support 25-element matrices. Use multiples of 90° around the center; other angles may panic.
+>
+> In direct mode a lamp may leave `update_leds` unanswered. `SetMatrix` and `SetASCII` then return a response timeout although the LEDs were updated.
+
 ---
 
-## Persistent Connections
+## Connections & Timeouts
 
-By default (`Persistent: false`), the client opens and closes a TCP connection for each command. For interactive control or animations with high command frequency, set `Persistent: true`:
+Every command opens its own TCP connection and waits for the response with the matching command id; notifications (`props`) received in between are skipped.
 
-```go
-yl := yeelight.Yeelight{
-	Address:         "192.168.1.100:55443",
-	Persistent:      true,
-	ConnectTimeout:  3 * time.Second,
-	ResponseTimeout: 500 * time.Millisecond,
-}
-defer yl.Disconnect()
-```
+| Field | Default | Description |
+|---|---|---|
+| `ConnectTimeout` | `3s` | Max time to establish the TCP connection. |
+| `ResponseTimeout` | `500ms` | Max time to send the command and receive its response, measured after connecting. |
+| `Persistent` | `false` | If `true`, the connection is not closed after a command. |
+
+A `Yeelight` value keeps its current connection in `Conn`, so do not use the same value from multiple goroutines.
+
+`Persistent: true` does **not** reuse the connection: the next command still opens a new one, and the library no longer closes the previous one. `Disconnect` closes only the most recent connection and panics if none was ever opened. Keep the default unless you need to access `Conn` yourself.
+
+### Errors
+
+Commands return an error if
+
+- the connection cannot be established,
+- the lamp answers with an error (`<method>: lamp returned error: ...`),
+- no matching response arrives in time (`response timeout after ...`),
+- the lamp closes the connection without answering (`io.ErrUnexpectedEOF`),
+- the response cannot be parsed.
+
+After a response timeout the lamp may nevertheless have executed the command.
 
 ---
 
@@ -204,11 +225,15 @@ Off by default. When enabled, every command logs the connection setup, the sent 
 YEELIGHT_DEBUG=1 ./my-app
 ```
 
+Any value that `strconv.ParseBool` accepts as true (`1`, `true`, ...) enables it; the log is written with the standard `log` package.
+
 Or in code, with any printf-style function (set it before sending commands):
 
 ```go
 yeelight.Logf = log.Printf
 ```
+
+---
 
 ## API Reference
 
@@ -223,7 +248,7 @@ yeelight.Logf = log.Printf
 | `SetBright(val int8, options Options)` | `val: 1..100`, `Options` | Set brightness level. |
 | `GetBright()` | - | Query current brightness level. |
 | `SetHexColor(hex string, options Options)` | `hex: "#RRGGBB"`, `Options` | Set RGB color from hex string. |
-| `GetHexColor()` | - | Query current color as hex string. |
+| `GetHexColor()` | - | Query current color as hex string without `#` (`"rrggbb"`). |
 | `SetColorTemperature(val int16, options Options)` | `val: 1700..6500`, `Options` | Set color temperature in Kelvin. |
 | `Sleep(minutes int8)` | `minutes` | Schedule device to turn off after minutes. |
 | `SetName(name string)` | `name` | Set device name. |
@@ -232,7 +257,7 @@ yeelight.Logf = log.Printf
 
 | Method | Parameters | Description |
 |---|---|---|
-| `StartCf(count int, action CfAction, flow []FlowState)` | count (0=infinite), action, states | Start color flow animation. |
+| `StartCf(count int, action CfAction, flow []FlowState)` | total transitions (0=infinite), action, states | Start color flow animation. |
 | `StopCf()` | - | Stop running flow animation. |
 
 ### LED Matrix
@@ -243,11 +268,26 @@ yeelight.Logf = log.Printf
 | `SetMatrix(matrix []ColorMatrix)` | `[]ColorMatrix` | Update matrix LEDs. |
 | `SetASCII(ascii string)` | `ascii` | Send raw base64-encoded ASCII LED data. |
 
+### Matrix & Color Helpers
+
+| Function | Description |
+|---|---|
+| `MakeMatrix(hex string, size int)` | Matrix with `size` LEDs in one color. |
+| `MakeSpotMatrix(hex string)` | 5-LED matrix with only the first LED set. |
+| `MakeFromHexColors(colors []string)` | Matrix from a list of hex colors. |
+| `MakeColorHEX(hex string)` | Color from hex; an invalid value silently results in black. Use `Color.Hex` to get the error. |
+| `MakeColorRGB(r, g, b int8)` | Color from components. Because of `int8`, only `0..127` per component works; use hex for brighter colors. |
+| `ColorMatrix.SetHex` / `SetColor` / `SetRGB` / `GetColor` | Access a single LED by `Vector{Row, Column}` (5 columns). `SetRGB` has the same `int8` limit. |
+| `ColorMatrix.ReplaceAllHex` / `ReplaceAllRGB` | Set all LEDs. `ReplaceAllRGB` has the same `int8` limit. |
+| `ColorMatrix.Rotate(angle)` / `RotateAt(angle, center)` | Rotated copy of a 25-LED matrix. |
+| `ColorMatrix.ToASCII()` / `Color.ToASCII()` | Encode for `SetASCII`. |
+| `Color.ToHex()` / `Color.ToRGB()` | Convert a color. |
+
 ### Properties & Raw Commands
 
 | Method | Parameters | Description |
 |---|---|---|
 | `GetProperty(name string)` | `name` | Query a single property (`"power"`, `"bright"`, etc.). |
 | `GetProperties(names []string)` | `[]string` | Query multiple properties at once. |
-| `SendCommand(c Command)` | `Command` | Send custom JSON-RPC command. |
-| `Connect()` / `Disconnect()` | - | Connect or close TCP socket. |
+| `SendCommand(c Command)` | `Command` | Send custom command (`Method`, `Params`); the id is generated if it is `0`. |
+| `Connect()` / `Disconnect()` | - | Connect or close TCP socket. Not needed for normal use, see [Connections & Timeouts](#connections--timeouts). |
