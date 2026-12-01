@@ -205,6 +205,16 @@ A `Yeelight` value keeps its current connection in `Conn`, so do not use the sam
 
 `Persistent: true` does **not** reuse the connection: the next command still opens a new one, and the library no longer closes the previous one. `Disconnect` closes only the most recent connection and panics if none was ever opened. Keep the default unless you need to access `Conn` yourself.
 
+### Why no discovery?
+
+Lamps are addressed by a fixed `host:port`; Yeelight's LAN discovery is deliberately not supported. Give each lamp a static DHCP lease based on its MAC address instead:
+
+- Discovery uses UDP multicast (`239.255.255.250:1982`), which is unreliable over Wi-Fi and usually does not reach other subnets or a container in a Docker bridge network.
+- An idle lamp may not answer, so lamps would randomly be missing.
+- With changing IPs, every command would depend on an up-to-date lookup. With a fixed address, an unreachable lamp is really unreachable and has not just moved.
+
+The lease takes some setup once per lamp. To find the address of a new lamp, check the lease list of your router.
+
 ### Errors
 
 Commands return an error if
